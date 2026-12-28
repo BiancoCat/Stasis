@@ -135,3 +135,30 @@ public struct SMCBattery: Sendable {
         }
     }
 }
+
+// Sequoia 15.8 on Apple Silicon may expose only the firmware threshold pair.
+// Do not advertise untested backends on newer systems or replace legacy keys.
+extension SMCBattery {
+    public var supportsFirmwareLimits: Bool {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        guard version.majorVersion == 15, version.minorVersion == 8,
+              !capabilities.inhibitChargeControl else { return false }
+        do {
+            let kit = SMCKit.shared
+            return try kit.getKeyInformation("bfD0") == UInt32.smcDataType
+                && kit.getKeyInformation("bfE0") == UInt32.smcDataType
+                && kit.getKeyInformation("bfF0") == UInt8.smcDataType
+        } catch { return false }
+    }
+}
+
+public struct SMCFirmwareIO: FirmwareIO {
+    public init() {}
+    public func read() throws -> FirmwareLimit {
+        let kit = SMCKit.shared
+        return try FirmwareLimit(upper: kit.read("bfD0"), lower: kit.read("bfE0"), mode: kit.read("bfF0"))
+    }
+    public func mode(_ value: UInt8) throws { try SMCKit.shared.write("bfF0", value) }
+    public func upper(_ value: UInt32) throws { try SMCKit.shared.write("bfD0", value) }
+    public func lower(_ value: UInt32) throws { try SMCKit.shared.write("bfE0", value) }
+}

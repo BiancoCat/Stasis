@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import os.log
 import smc_power
 
@@ -28,6 +29,20 @@ class ServiceDelegate: NSObject, NSXPCListenerDelegate {
         _ listener: NSXPCListener,
         shouldAcceptNewConnection newConnection: NSXPCConnection
     ) -> Bool {
+        // Only the installed application may use this privileged service.
+        guard var app = Bundle.main.executableURL else { return false }
+        while app.pathExtension != "app" && app.path != "/" {
+            app.deleteLastPathComponent()
+        }
+        guard app.pathExtension == "app" else { return false }
+        var code: SecStaticCode?
+        var requirement: SecRequirement?
+        var expression: CFString?
+        guard SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess,
+              let code, SecCodeCopyDesignatedRequirement(code, [], &requirement) == errSecSuccess,
+              let requirement, SecRequirementCopyString(requirement, [], &expression) == errSecSuccess,
+              let expression else { return false }
+        newConnection.setCodeSigningRequirement(expression as String)
         newConnection.exportedInterface = NSXPCInterface(
             with: (any ChargingHelperProtocol).self
         )

@@ -10,7 +10,32 @@ Stasis gives you real-time insight into your MacBook's power system and lets you
 
 ![Stasis Menu Bar](https://github.com/srimanachanta/Stasis/wiki/images/FullApp.jpg)
 
-## Installation
+## Sequoia 15.8 firmware support (experimental fork)
+
+This fork adds an Apple Silicon charging backend for macOS 15.8.x when neither
+legacy inhibit key is available. It checks the types of `bfD0`, `bfE0` and
+`bfF0` before use. The implementation follows the
+[community investigation](https://github.com/actuallymentor/battery/pull/469).
+These are undocumented controls. Do not run multiple charge managers together.
+
+For the patched version, build this checkout with Xcode, using the same signing
+team for the app and both services. Install in Applications and re-enable
+**Manage charging** if the previous helper was registered under another signature.
+The upstream downloads below do not include this change.
+
+At 100%, the helper releases the limit unless heat protection is active. The
+original menu can still indicate a sailing pause. Check actual charging with
+`pmset -g batt`. The app must be running to manage limits. A normal exit
+clears the managed thresholds.
+
+Run the policy and rollback tests without hardware access from the repository root.
+
+```sh
+test_dir=$(mktemp -d)
+swiftc -swift-version 6 -parse-as-library SMCPower/FirmwareLimit.swift Tests/FirmwareLimitTests.swift -o "$test_dir/test" && "$test_dir/test"
+```
+
+## Installation (upstream)
 
 ### Homebrew (Recommended)
 

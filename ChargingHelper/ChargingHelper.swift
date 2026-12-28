@@ -1,4 +1,5 @@
 import Foundation
+import IOKit
 import os.log
 import smc_power
 import smc_types
@@ -8,6 +9,9 @@ private enum Constants {
 }
 
 final class ChargingHelper: NSObject, ChargingHelperProtocol {
+    private let firmwareQueue = DispatchQueue(label: "stasis.firmware")
+    private var refresh: DispatchWorkItem?
+    private let firmware: FirmwareController?
     private let battery: SMCBattery
     private let adapter: SMCAdapter
     private let logger = Logger(
@@ -16,16 +20,38 @@ final class ChargingHelper: NSObject, ChargingHelperProtocol {
     )
 
     init(battery: SMCBattery, adapter: SMCAdapter) {
+        firmware = battery.supportsFirmwareLimits ? FirmwareController(io: SMCFirmwareIO()) : nil
         self.battery = battery
         self.adapter = adapter
         super.init()
         logger.info(
-            "Initialized (charging=\(battery.capabilities.inhibitChargeControl), discharge=\(battery.capabilities.forceDischargeControl), magSafe=\(adapter.capabilities.magSafeControl))"
+            "Initialized (firmware=\(self.firmware != nil), legacy=\(battery.capabilities.inhibitChargeControl), discharge=\(battery.capabilities.forceDischargeControl), magSafe=\(adapter.capabilities.magSafeControl))"
         )
     }
 
     func manageBatteryCharging(enabled: Bool, reply: @escaping @Sendable (Bool, String?) -> Void) {
         do {
+            if let firmware {
+                guard let uid = NSXPCConnection.current()?.effectiveUserIdentifier, uid != 0 else {
+                    throw FirmwareLimit.Failure.invalid
+                }
+                try firmwareQueue.sync {
+                    refresh?.cancel()
+                    refresh = nil
+                    if !enabled {
+                        // The UI can send a command before cfprefsd has flushed the slider.
+                        let item = DispatchWorkItem { [weak self] in
+                            do { try self?.update(firmware, enabled: false, uid: uid) }
+                            catch { self?.logger.error("Delayed limit refresh failed: \(error.localizedDescription, privacy: .public)") }
+                        }
+                        refresh = item
+                        firmwareQueue.asyncAfter(deadline: .now() + 2, execute: item)
+                    }
+                    try update(firmware, enabled: enabled, uid: uid)
+                }
+                reply(true, nil)
+                return
+            }
             guard battery.capabilities.inhibitChargeControl else {
                 reply(false, "Charging control is not supported on this device")
                 return
@@ -40,6 +66,28 @@ final class ChargingHelper: NSObject, ChargingHelperProtocol {
             logger.error("manageBatteryCharging failed: \(error.localizedDescription)")
             reply(false, error.localizedDescription)
         }
+    }
+
+    private func update(_ firmware: FirmwareController, enabled: Bool, uid: uid_t) throws {
+        let target: FirmwareLimit = enabled ? .off : try pauseTarget(uid: uid)
+        try firmware.apply(target)
+        logger.info("Firmware verified upper=\(target.upper, privacy: .public) lower=\(target.lower, privacy: .public) mode=\(target.mode, privacy: .public)")
+    }
+
+    private func pauseTarget(uid: uid_t) throws -> FirmwareLimit {
+        let prefs = try LimitPreferences(uid: uid)
+        let service = IOServiceGetMatchingService(0, IOServiceMatching("AppleSmartBattery"))
+        guard service != 0 else { throw FirmwareLimit.Failure.invalid }
+        defer { IOObjectRelease(service) }
+        guard let percent = IORegistryEntryCreateCFProperty(service, "CurrentCapacity" as CFString,
+              kCFAllocatorDefault, 0)?.takeRetainedValue() as? Int else { throw FirmwareLimit.Failure.invalid }
+        var hot = false
+        if let threshold = prefs.heatLimit {
+            let t = try SMCBattery.getTemperature()
+            guard t.isFinite, (0...100).contains(t) else { throw FirmwareLimit.Failure.invalid }
+            hot = t > Double(threshold)
+        }
+        return try .request(enabled: false, limit: prefs.limit, gap: prefs.gap, percent: percent, heatPause: hot)
     }
 
     func manageExternalPower(enabled: Bool, reply: @escaping @Sendable (Bool, String?) -> Void) {
@@ -98,6 +146,9 @@ final class ChargingHelper: NSObject, ChargingHelperProtocol {
     }
 
     func resetToDefaults() {
+        do { try firmwareQueue.sync { refresh?.cancel(); try firmware?.apply(.off) } } catch {
+            logger.error("Unable to restore firmware state: \(error.localizedDescription, privacy: .public)")
+        }
         do {
             if battery.capabilities.inhibitChargeControl {
                 try battery.setChargingInhibited(false)

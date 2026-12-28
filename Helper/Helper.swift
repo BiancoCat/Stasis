@@ -53,7 +53,7 @@ final class Helper: NSObject, HelperProtocol {
             let battery = try SMCBattery.probe()
             let adapter = try SMCAdapter.probe()
             let capabilities = DeviceCapabilities(
-                chargingControl: battery.capabilities.inhibitChargeControl,
+                chargingControl: battery.capabilities.inhibitChargeControl || battery.supportsFirmwareLimits,
                 adapterControl: battery.capabilities.forceDischargeControl,
                 hasMagSafe: adapter.capabilities.magSafeControl,
                 magsafeLEDControl: adapter.capabilities.magSafeControl
